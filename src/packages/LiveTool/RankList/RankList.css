@@ -1,11 +1,7 @@
-.exRankPoint {
+.ex-rank-val {
     position: absolute;
-    right: 16px;
-}
-
-.exRankPoint--top {
-    position: absolute;
-    bottom: -12px;
-    right: 0;
-    left: 0;
+    right: 22px;
+    top: 50%;
+    transform: translateY(-50%);
+    pointer-events: none;
 }

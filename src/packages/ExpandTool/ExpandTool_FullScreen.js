@@ -105,30 +105,3 @@ function initPkg_ExpandTool_HighestVideoQuality_Set() {
         }
 	}
 }
-
-function initHighestVideoQuality() {
-	let ret = localStorage.getItem("ExSave_HighestVideoQuality");
-	if (ret != null) {
-		let retJson = JSON.parse(ret);
-        if (retJson.isHighestVideoQuality) {
-            highestVideoQuality();
-        }
-	}
-}
-
-function highestVideoQuality() {
-    let count = 0;
-    let intID1 = setInterval(() => {
-        count++;
-        if (count > 100) clearInterval(intID1);
-        const qualityContainer = document.querySelector('[class^="tipItem-"]:has([value^="画质"])') || document.querySelector('[class^="tip-"]:has([value^="画质"])');
-        if (qualityContainer) {
-            clearInterval(intID1);
-            const highestQualityOption = qualityContainer.querySelector('ul > li:first-child');
-            if (highestQualityOption) {
-                const isAlreadySelected = highestQualityOption.matches('[class^="selected-"]');
-                if (!isAlreadySelected) highestQualityOption.click(); 
-            }
-        }
-    }, 1000);
-}

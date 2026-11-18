@@ -116,7 +116,12 @@ function build() {
   template = template.replace("/*编译器标记 勿删*/", css).replace("// 编译器标记 勿删", js);
 
   const { header, body } = extractHeader(template);
-  const shakenBody = treeShake(body);
+  const legacyBody = treeShake(body);
+  const earlyPlayer = fs.readFileSync("./startup/player.js", "utf8");
+  // Only player hooks run at document-start. Existing modules read the parsed room HTML.
+  const shakenBody = earlyPlayer + "\nstartPlayerHooks(unsafeWindow);\nconst subscribeRoomRanks = observeRoomRanks(unsafeWindow);\n" +
+    "const startDouyuEx = () => {\n" + legacyBody + "\n};\n" +
+    'if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", startDouyuEx, {once:true}); else startDouyuEx();';
 
   fs.writeFileSync("./dist/douyuex.js", header + shakenBody);
 
