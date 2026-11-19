@@ -208,6 +208,25 @@ async function BarragePanelTip_directReply(reply) {
     const onInput = event => { if (event.isTrusted) edited = true; };
     input.addEventListener("input", onInput);
     try {
+        // 播放器把 comment 挂在高亮弹幕节点上，__h_f 指向该条自己的回复按钮。
+        const pageDocument = typeof unsafeWindow === "undefined" ? document : unsafeWindow.document;
+        const selected = pageDocument.getElementById("comment-higher-container");
+        for (const node of selected?.querySelectorAll?.("*") || []) {
+            const comment = node.comment;
+            if (comment?.__h_f !== reply) continue;
+            const name = comment.data?.extraData?.sendName;
+            const text = comment.data?.text;
+            if (typeof name !== "string" || !name.trim() || typeof text !== "string" || !text.trim()) continue;
+            const start = name.length + 1;
+            const end = text.indexOf("@", start);
+            const body = text.startsWith(name + ":") && end > start ? text.slice(start, end) : text;
+            sendBarrage(`@${name}：${body}`);
+            return;
+        }
+        if (document.fullscreenElement || document.webkitFullscreenElement) {
+            showMessage("【直接回复】未能读取当前全屏弹幕，请重新选中后再试", "error");
+            return;
+        }
         // 让原生回复提供所选弹幕的作者与内容，避免从屏幕上其他弹幕猜昵称。
         input[property] = "";
         reply.click();

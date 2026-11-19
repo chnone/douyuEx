@@ -322,3 +322,21 @@ test('外层泡泡按播放器与真实裁剪祖先交集钳位，忽略零高�
   env.context.BarragePanelTip_clamp(popup);
   assert.equal(popup.style.getPropertyValue('--ex-barrage-tip-max-width'), '324px', '零尺寸恢复前先刷新约束，不早退锁死');
 });
+
+test('全屏直接回复匹配按钮所属弹幕，仅发送一次并保留草稿和全屏', async () => {
+  const s = setup();
+  const player = {};
+  s.context.document.fullscreenElement = player;
+  const comment = { __h_f: s.reply, data: { extraData: { sendName: '甲' }, text: '选中正文' } };
+  s.elements['comment-higher-container'] = { querySelectorAll: () => [
+    { comment: { __h_f: {}, data: { extraData: { sendName: '乙' }, text: '其他正文' } } }, { comment }
+  ] };
+  await s.context.BarragePanelTip_directReply(s.reply);
+  assert.deepEqual(s.sent, ['@甲：选中正文']);
+  comment.__h_f = {};
+  await s.context.BarragePanelTip_directReply(s.reply);
+  assert.equal(s.sent.length, 1);
+  assert.equal(s.clicks(), 0);
+  assert.equal(s.input.value, '未发送的草稿');
+  assert.equal(s.context.document.fullscreenElement, player);
+});
