@@ -182,6 +182,7 @@ function showMessage(msg, type="success", options) {
 		text: msg,
 		type: type,
 		position: 'bottomLeft',
+		timeout: 30, // NoticeJs shares options between messages; reset the default for each call.
 		...options
 	}
 	new NoticeJs(option).show();
