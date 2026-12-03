@@ -3,8 +3,8 @@
 // @namespace    local.douyu.sweetstack
 // @downloadURL   https://raw.githubusercontent.com/chnone/douyuEx/refs/heads/feat/anchor-star-lottery/install/douyu-sweet-stack.user.js
 // @updateURL     https://raw.githubusercontent.com/chnone/douyuEx/refs/heads/feat/anchor-star-lottery/install/douyu-sweet-stack.user.js
-// @version      0.1.0
-// @description  手动开局后，根据标签页画面预测对齐时刻，点击选定的游戏控件。
+// @version      0.2.0
+// @description  直接读取蛋糕与塔顶的网页坐标，在对齐时点击放置控件。
 // @match        https://*.douyu.com/*
 // @grant        GM_registerMenuCommand
 // @run-at       document-idle
@@ -13,190 +13,124 @@
 (() => {
   'use strict';
 
-  // A sampled stripe must have one unambiguous contiguous patch of this colour.
-  function locate(row, colour, minWidth, maxWidth) {
-    let start = 0;
-    const hits = [];
-    for (let x = 0; x <= row.length / 4; x++) {
-      const i = x * 4;
-      const match = i < row.length && colour.every((c, k) => Math.abs(c - row[i + k]) <= 23);
-      if (match) continue;
-      const width = x - start;
-      if (width >= minWidth && width <= maxWidth) hits.push({ x: (start + x - 1) / 2, width });
-      start = x + 1;
-    }
-    return hits.length === 1 ? hits[0] : null;
+  const labels = ['移动蛋糕', '塔顶', '放置按钮或点击区'];
+  const selections = [];
+  let panel, message, run, reset, lead, frame = 0;
+  let running = false, previous, ready, clicks, lastClick;
+
+  function hint(text) {
+    message.textContent = text;
   }
 
-  function crossing(a, b, goal, lead) {
-    const dt = b.t - a.t;
-    if (dt <= 0 || dt > 100) return false;
-    const dx = b.x - a.x;
-    const speed = dx / dt;
-    if (Math.abs(dx) < 0.4 || Math.abs(speed) > 4) return false;
-    const eta = (goal - b.x) / speed;
-    return eta >= lead - dt / 2 && eta < lead + dt / 2;
+  function stop(text) {
+    running = false;
+    cancelAnimationFrame(frame);
+    if (run) run.textContent = '启动';
+    if (message) hint(text);
   }
 
-  const topFrame = window === window.top;
-  const channel = 'dy-sweet-stack-v1';
-  const allowed = origin => /^https:\/\/(?:[a-z0-9-]+\.)*douyu\.com$/i.test(origin);
-  let anchor, lastPointer, panel, video, stream, target, sample, goal, previous;
-  let active = false, departed = false, count = 0, generation = 0, pending = false;
-  let lastClick = 0, status, preview, lead, ctx;
-  document.addEventListener('pointermove', e => {
-    if (e.isTrusted) lastPointer = { el: e.target, x: e.clientX, y: e.clientY };
-  }, true);
-
-  // Select the actual event receiver in its own frame without consuming a game click.
-  window.addEventListener('keydown', e => {
-    if (!e.isTrusted || !e.altKey || e.code !== 'KeyS' || !lastPointer) return;
-    const { el, x, y } = lastPointer;
-    if (!(el instanceof Element) || panel?.contains(el)) return;
-    anchor = { el, x, y, key: crypto.randomUUID() };
-    window.top.postMessage({ channel, kind: 'anchor', key: anchor.key }, '*');
-    e.preventDefault();
-  }, true);
-
-  window.addEventListener('message', e => {
-    const m = e.data;
-    if (!allowed(e.origin) || m?.channel !== channel) return;
-    if (m.kind === 'anchor' && topFrame && panel && !active) {
-      target = { frame: e.source, origin: e.origin, key: m.key };
-      status.textContent = '放置位置已选。请校准预览，再启动。';
-    }
-    if (m.kind === 'drop' && e.source === window.top && anchor?.key === m.key) {
-      const { el, x, y } = anchor;
-      const ok = el.isConnected && document.elementFromPoint(x, y) === el;
-      if (ok) {
-        const opts = { bubbles: true, cancelable: true, composed: true, clientX: x, clientY: y, button: 0 };
-        for (const type of ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click']) {
-          const down = type.endsWith('down');
-          const Ctor = type.startsWith('pointer') ? PointerEvent : MouseEvent;
-          el.dispatchEvent(new Ctor(type, { ...opts, buttons: down ? 1 : 0, pointerId: 1, pointerType: 'mouse', isPrimary: true }));
-        }
-      }
-      e.source.postMessage({ channel, kind: 'ack', key: m.key, ok }, e.origin);
-    }
-    if (m.kind === 'ack' && active && pending && target?.frame === e.source && target.key === m.key) {
-      pending = false;
-      if (!m.ok) return stop('放置控件已移动或被遮挡，已停止。');
-      count++;
-      if (count >= 15) return stop('已发出 15 次放置点击，请查看实际层数。');
-      status.textContent = '已发出 ' + count + ' 次放置点击。';
-    }
-  });
-
-  if (!topFrame) return;
-  function stop(message) {
-    active = false;
-    pending = false;
-    generation++;
-    stream?.getTracks().forEach(track => track.stop());
-    stream = null;
-    if (video) video.srcObject = null;
-    if (panel) status.textContent = message;
-  }
-
-  function update(t, id) {
-    if (id !== generation || !stream) return;
-    if (video.videoWidth && video.videoHeight) {
-      if (!preview.width || preview.dataset.ready !== '1') {
-        preview.width = Math.min(video.videoWidth, 1200);
-        preview.height = Math.round(preview.width * video.videoHeight / video.videoWidth);
-        preview.dataset.ready = '1';
-      }
-      ctx.drawImage(video, 0, 0, preview.width, preview.height);
-      if (active && sample && !pending) {
-        const row = ctx.getImageData(0, sample.y, preview.width, 1).data;
-        const hit = locate(row, sample.colour, Math.max(3, sample.width * 0.65), sample.width * 1.4);
-        if (!hit) previous = null;
-        else {
-          const now = { x: hit.x, t };
-          if (Math.abs(now.x - goal) > Math.max(8, sample.width / 2)) departed = true;
-          if (departed && previous && t - lastClick > 450 && crossing(previous, now, goal, Number(lead.value))) {
-            departed = false;
-            pending = true;
-            lastClick = t;
-            target.frame.postMessage({ channel, kind: 'drop', key: target.key }, target.origin);
-          }
-          previous = now;
-        }
-      } else if (active && pending && t - lastClick > 500) return stop('放置控件未响应，已停止。');
-    }
-    video.requestVideoFrameCallback((time) => update(time, id));
-  }
-
-  async function capture() {
-    stop('请选择正在玩游戏的当前标签页。');
-    const id = generation;
-    try {
-      const media = await navigator.mediaDevices.getDisplayMedia({ video: { displaySurface: 'browser', frameRate: 60 }, audio: false, preferCurrentTab: true });
-      if (id !== generation) { media.getTracks().forEach(track => track.stop()); return; }
-      stream = media;
-      const track = media.getVideoTracks()[0];
-      if (track.getSettings().displaySurface !== 'browser') return stop('请重新选择浏览器标签页。');
-      track.onended = () => { if (generation === id) stop('画面共享已结束。'); };
-      video.srcObject = media;
-      await video.play();
-      if (generation !== id) return;
-      sample = null; goal = null; preview.dataset.ready = '';
-      status.textContent = '点击预览中移动蛋糕中央的一段独特色带。';
-      update(performance.now(), id);
-    } catch (err) {
-      if (generation === id) stop('画面读取失败：' + err.message);
-    }
+  function clear() {
+    stop('按住 Alt（Mac 用 Option），依次右键点选移动蛋糕、塔顶、放置位置。');
+    selections.length = 0;
   }
 
   function open() {
     if (panel) return;
     panel = document.createElement('section');
-    panel.style.cssText = 'all:initial;position:fixed;top:8px;left:8px;width:min(340px,40vw);padding:10px;z-index:2147483647;background:#fff;color:#222;font:14px/1.45 sans-serif;border:1px solid #666';
-    panel.innerHTML = '<b>甜品叠塔</b><p>手动开局后，将鼠标移到放置按钮或游戏点击区，按 Option/Alt + S。请让面板避开游戏。</p><button>读取当前标签页</button> <button>移到另一侧</button> <button>关闭</button><canvas style="display:block;width:100%;cursor:crosshair"></canvas><label>点击提前量（毫秒） <input type="number" min="0" max="250" value="0" style="width:50px"></label> <button>启动</button> <button>停止</button><div role="status"></div>';
-    document.body.append(panel);
-    status = panel.querySelector('[role=status]');
-    preview = panel.querySelector('canvas');
-    video = document.createElement('video'); video.muted = true;
-    ctx = preview.getContext('2d', { willReadFrequently: true });
-    lead = panel.querySelector('input');
-    const [read, move, close, run, halt] = panel.querySelectorAll('button');
-    read.onclick = capture;
-    move.onclick = () => {
+    panel.style.cssText = 'all:initial;position:fixed;top:8px;left:8px;width:min(285px,65vw);padding:10px;background:#fff;color:#222;font:14px/1.5 sans-serif;border:1px solid #888;border-radius:6px;z-index:2147483647';
+    const shadow = panel.attachShadow({mode:'open'});
+    shadow.innerHTML = '<strong>甜品叠塔 · 控件定位</strong><p role="status"></p><label>点击提前量（毫秒） <input type="number" value="0" min="0" max="150" required style="width:48px"></label><p><button>启动</button> <button>重新点选</button> <button>换边</button> <button>关闭</button></p>';
+    message = shadow.querySelector('p');
+    lead = shadow.querySelector('input');
+    const buttons = shadow.querySelectorAll('button');
+    [run, reset] = buttons;
+    run.onclick = () => running ? stop('已停止。') : start();
+    reset.onclick = clear;
+    buttons[2].onclick = () => {
       const left = panel.style.left === '8px';
-      panel.style.left = left ? 'auto' : '8px'; panel.style.right = left ? '8px' : 'auto';
+      panel.style.left = left ? 'auto' : '8px';
+      panel.style.right = left ? '8px' : 'auto';
     };
-    close.onclick = () => { stop(''); panel.remove(); panel = null; target = null; };
-    halt.onclick = () => stop('已停止。');
-    preview.onclick = e => {
-      if (!stream || active || preview.dataset.ready !== '1') return;
-      const rect = preview.getBoundingClientRect();
-      const x = Math.floor((e.clientX - rect.left) * preview.width / rect.width);
-      const y = Math.floor((e.clientY - rect.top) * preview.height / rect.height);
-      if (!sample || goal !== null) {
-        const row = ctx.getImageData(0, y, preview.width, 1).data;
-        const colour = Array.from(row.slice(4*x, 4*x+3));
-        const alike = i => colour.every((c,k) => Math.abs(c-row[4*i+k])<=23);
-        let lo=x, hi=x;
-        while (lo>0 && alike(lo-1)) lo--;
-        while (hi+1<preview.width && alike(hi+1)) hi++;
-        const width=hi-lo+1;
-        if (width<3 || width>preview.width/3 || !locate(row,colour,Math.max(3,width*.65),width*1.4)) {
-          status.textContent='这段颜色不够独特，请重新点选。'; return;
-        }
-        sample={ y, colour, width }; goal=null;
-        status.textContent='再点塔顶正中心。请选择与移动蛋糕中心对称的色带。';
-      } else {
-        goal=x; status.textContent='已选定塔顶中心，可启动。重新点预览可校准。';
-      }
-    };
-    run.onclick = () => {
-      if (active) return;
-      if (!stream || !sample || goal===null || !target || !lead.checkValidity()) {
-        status.textContent='请先选择放置控件、读取画面并完成两次预览点选。'; return;
-      }
-      active=true; departed=false; previous=null; count=0; lastClick=0;
-      status.textContent='正在等待移动蛋糕经过目标位置。';
-    };
+    buttons[3].onclick = () => { clear(); panel.remove(); panel = null; };
+    document.documentElement.append(panel);
+    clear();
   }
-  GM_registerMenuCommand('打开甜品叠塔助手', open);
+
+  // The context-menu event is delivered inside the frame containing the game,
+  // including when keyboard focus is still in the parent document.
+  document.addEventListener('contextmenu', e => {
+    if (!e.altKey || !e.isTrusted || e.composedPath().includes(panel)) return;
+    e.preventDefault();
+    if (!panel) open();
+    if (running || selections.length === 3) return;
+    const el = e.composedPath()[0];
+    if (!(el instanceof Element)) return;
+    if (selections.length < 2 && el.closest('canvas, video, iframe')) {
+      hint('命中 ' + el.localName + '，这里没有可单独读取的蛋糕控件。活动页：' + location.origin + location.pathname);
+      return;
+    }
+    if (selections.length === 1 && (el.contains(selections[0].el) || selections[0].el.contains(el))) {
+      hint('蛋糕和塔顶需要各自独立的元素。请重新点选塔顶。'); return;
+    }
+    const rect = el.getBoundingClientRect();
+    if (!rect.width || !rect.height) return;
+    selections.push({el, fx:(e.clientX-rect.left)/rect.width, fy:(e.clientY-rect.top)/rect.height});
+    hint(selections.length < 3 ? '已选 ' + labels[selections.length-1] + '，接下来 Alt + 右键点选' + labels[selections.length] + '。' : '三个控件已选好，可以启动。');
+  }, true);
+
+  function start() {
+    if (selections.length !== 3 || !lead.checkValidity()) return hint('请完成三次点选，提前量范围为 0 至 150 毫秒。');
+    running = true;
+    previous = null;
+    ready = false;
+    clicks = 0;
+    lastClick = -Infinity;
+    run.textContent = '停止';
+    hint('正在等候移动蛋糕靠近塔顶。');
+    frame = requestAnimationFrame(tick);
+  }
+
+  function tick(t) {
+    if (!running) return;
+    const [piece, tower, button] = selections;
+    if (document.hidden || selections.some(s => !s.el.isConnected || !s.el.getClientRects().length)) {
+      return stop('页面已隐藏或游戏更换了控件，请重新点选。');
+    }
+    const p = piece.el.getBoundingClientRect();
+    const q = tower.el.getBoundingClientRect();
+    if (!p.width || !q.width) return stop('控件已隐藏，请重新点选。');
+    const delta = p.left + p.width / 2 - q.left - q.width / 2;
+    if (previous && t - lastClick > 450) {
+      const dt = t - previous.t;
+      const step = delta - previous.delta;
+      if (Math.abs(delta) > Math.max(4, p.width * 0.12)) ready = true;
+      if (ready && dt > 0 && dt < 80 && Math.abs(step) > 0.1 && Math.abs(step) < Math.min(p.width,q.width)/2) {
+        const eta = -delta * dt / step;
+        const offset = Number(lead.value);
+        if (eta >= offset - dt/2 && eta < offset + dt/2) {
+          const b = button.el.getBoundingClientRect();
+          const x = b.left + button.fx*b.width, y = b.top + button.fy*b.height;
+          const hit = button.el.getRootNode().elementFromPoint(x,y);
+          if (!hit || !button.el.contains(hit)) return stop('放置位置被遮挡，请检查游戏控件。');
+          const opts = {bubbles:true,cancelable:true,composed:true,clientX:x,clientY:y,button:0};
+          for (const type of ['pointerdown','mousedown','pointerup','mouseup','click']) {
+            const Ctor = type.startsWith('pointer') ? PointerEvent : MouseEvent;
+            hit.dispatchEvent(new Ctor(type,{...opts,buttons:type.endsWith('down')?1:0,pointerType:'mouse',pointerId:1,isPrimary:true}));
+          }
+          clicks++;
+          ready = false;
+          lastClick = t;
+          if (clicks >= 15) return stop('已发出 15 次点击，请查看游戏结果。');
+          hint('已发出 ' + clicks + ' 次点击。');
+        }
+      }
+    }
+    previous = {delta,t};
+    frame = requestAnimationFrame(tick);
+  }
+
+  if (window === window.top) GM_registerMenuCommand('打开甜品叠塔助手', open);
+  document.addEventListener('visibilitychange', () => {
+    if (running && document.hidden) stop('页面已隐藏，已停止。');
+  });
 })();
